@@ -31,7 +31,7 @@ print("⏳ Loading models and imports (20 seconds first run only)\n")
 
 logger.info("Loading Silero VAD model...")
 from pipecat.audio.vad.silero import SileroVADAnalyzer
-
+import asyncio
 logger.info("✅ Silero VAD model loaded")
 logger.info("Loading pipeline components...")
 from pipecat.pipeline.pipeline import Pipeline
@@ -51,19 +51,37 @@ from pipecat.processors.audio.audio_buffer_processor import AudioBufferProcessor
 from pipecat.adapters.schemas.function_schema import FunctionSchema
 from pipecat.adapters.schemas.tools_schema import ToolsSchema
 from pipecat.frames.frames import TTSUpdateSettingsFrame
+from pipecat.services.gemini_multimodal_live.gemini import (
+    GeminiMultimodalLiveLLMService,
+    InputParams,
+    GeminiMultimodalModalities
+)
+from pipecat.frames.frames import ( 
+    EndFrame,
+    TTSSpeakFrame
+)
+
+
+SYSTEM_INSTRUCTION="""
+You are a friendly AI assistant. Respond naturally and keep your answers conversational.
+DONT EVER RESPOND IN MARKDOWN, always respond in plain text, and don't include any emojis, emoticons, or special characters.
+You can only speak English and Hindi. If the user speaks to you in Hindi, respond in Hindi.
+Use `hangup` function to end the conversation politely when appropriate.
+"""
+
 
 logger.info("✅ All components loaded successfully!")
 
 load_dotenv(override=True)
 
 
-change_language_function = FunctionSchema(
-    name="change_language",
-    description="Switch language between English and Hindi",
+hangup_schema = FunctionSchema(
+    name="hangup",
+    description="End the conversation",
     properties={
-        "language": {
+        "reason": {
             "type": "string",
-            "description": "Language to switch to, either 'en' for English or 'hi' for Hindi",
+            "description": "The reason for ending the conversation",
         }
     },
     required=["language"]
@@ -72,26 +90,8 @@ change_language_function = FunctionSchema(
 
 async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
     logger.info(f"Starting bot")
-
-    stt = GoogleSTTService(
-        location="global",
-        credentials=os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON"),
-        params=GoogleSTTService.InputParams(
-            languages=[Language.EN_IN, Language.HI_IN],
-            enable_automatic_punctuation=True,
-            enable_interim_results=True
-        )
-    )
     
-    tools = ToolsSchema(standard_tools=[change_language_function])
-    
-    tts = GoogleTTSService(
-        voice_id="en-IN-Chirp3-HD-Charon",
-        credentials=os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON"),
-        params=GoogleTTSService.InputParams(
-            language=Language.EN_IN,
-        )
-    )
+    tools = ToolsSchema(standard_tools=[hangup_schema])
     
     # Create audio buffer processor with default settings
     audiobuffer = AudioBufferProcessor(
@@ -99,17 +99,16 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
         enable_turn_audio=False,      # Enable per-turn audio recording
         user_continuous_stream=True,  # User has continuous audio stream
     )
-    
-    SYSTEM_INSTRUCTION="""You are a friendly AI assistant. Respond naturally and keep your answers conversational.
-    DONT EVER RESPOND IN MARKDOWN, always respond in plain text, and don't include any emojis, emoticons, or special characters.
-    You can only speak English and Hindi. If the user speaks to you in Hindi, respond in Hindi.
-    Use the 'change_language' function to switch languages when the user changes language.
-    """
 
-    
-    llm = GoogleLLMService(
+        
+    llm = GeminiMultimodalLiveLLMService(
         api_key=os.getenv("GEMINI_API_KEY"),
-        model="gemini-2.5-flash-lite",
+        voice_id="Zephyr",
+        params=InputParams(
+            temperature=0.7,                            
+            language=Language.EN_IN,
+            modalities=GeminiMultimodalModalities.AUDIO
+        ),
         system_instruction=SYSTEM_INSTRUCTION,
     )
 
@@ -123,19 +122,12 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
     context = OpenAILLMContext(messages, tools=tools)
     context_aggregator = llm.create_context_aggregator(context)
     
-    async def change_language(params):
-        logger.info("========= Changing language =========")
-        logger.info(f"Language change requested: {params}")
-        logger.info("========= Changing language =========")
-        language = params.get("language")
-        if language not in ["en", "hi"]:
-            await params.result_callback(f"Invalid language code: {language}. Use 'en' for English or 'hi' for Hindi.")
-            return
-        await task.queue_frame(
-            TTSUpdateSettingsFrame(params={"language": Language.EN_IN if language == "en" else Language.HI})
-        )
-        
-    llm.register_function("change_language", change_language)
+    async def hangup(params):
+        logger.info("========= Hanging up the call =========")
+        await params.result_callback("Hanging up the call. Goodbye!")
+        await asyncio.sleep(1)
+        await task.queue_frames([EndFrame()])
+    llm.register_function("hangup", hangup)
 
     rtvi = RTVIProcessor(config=RTVIConfig(config=[]))
 
@@ -143,10 +135,10 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
         [
             transport.input(),  # Transport user input
             rtvi,  # RTVI processor
-            stt,
+            # stt,
             context_aggregator.user(),  # User responses
             llm,  # LLM
-            tts,  # TTS
+            # tts,  # TTS
             transport.output(),  # Transport bot output
             audiobuffer,
             context_aggregator.assistant(),  # Assistant spoken responses
@@ -156,6 +148,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
     task = PipelineTask(
         pipeline,
         params=PipelineParams(
+            allow_interruptions=True,
             enable_metrics=True,
             enable_usage_metrics=True,
         ),
