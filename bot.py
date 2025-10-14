@@ -24,6 +24,7 @@ import datetime
 import wave
 from dotenv import load_dotenv
 from loguru import logger
+from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.frames.frames import LLMMessagesAppendFrame
 
 print("🚀 Starting Pipecat bot...")
@@ -47,6 +48,7 @@ from pipecat.services.google.llm import GoogleLLMService
 from pipecat.transports.base_transport import BaseTransport, TransportParams
 from pipecat.transports.services.daily import DailyParams
 from pipecat.transcriptions.language import Language
+from pipecat.audio.filters.aic_filter import AICFilter
 from pipecat.processors.audio.audio_buffer_processor import AudioBufferProcessor
 from pipecat.adapters.schemas.function_schema import FunctionSchema
 from pipecat.adapters.schemas.tools_schema import ToolsSchema
@@ -77,7 +79,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
         location="global",
         credentials=os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON"),
         params=GoogleSTTService.InputParams(
-            languages=[Language.EN_IN, Language.HI_IN],
+            languages=[Language.EN_IN],
             enable_automatic_punctuation=True,
             enable_interim_results=True
         )
@@ -203,12 +205,13 @@ async def bot(runner_args: RunnerArguments):
         "daily": lambda: DailyParams(
             audio_in_enabled=True,
             audio_out_enabled=True,
-            vad_analyzer=SileroVADAnalyzer(),
+            vad_analyzer=SileroVADAnalyzer(params=VADParams(stop_secs=0.5)),
         ),
         "webrtc": lambda: TransportParams(
+            audio_in_filter=AICFilter(),
             audio_in_enabled=True,
             audio_out_enabled=True,
-            vad_analyzer=SileroVADAnalyzer(),
+            vad_analyzer=SileroVADAnalyzer(params=VADParams(stop_secs=0.5)),
         ),
     }
 
