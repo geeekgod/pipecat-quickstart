@@ -205,4 +205,5 @@ __marimo__/
 .streamlit/secrets.toml
 
 
-recordings/
+recordings/*.wav
+recordings/*.mp3
